@@ -1,0 +1,242 @@
+{
+  "info": {
+    "name": "AG-003 Term vs. Evergreen Contract Lifecycle Agent",
+    "description": "RevGuard AG-003 API — deterministic date-arithmetic lifecycle engine + guardrailed Groq escalation-note narration. Base URL defaults to http://localhost:8003.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8003", "type": "string" },
+    { "key": "contract_id_evergreen", "value": "", "type": "string" },
+    { "key": "contract_id_healthy", "value": "", "type": "string" },
+    { "key": "contract_id_renewal_due", "value": "", "type": "string" },
+    { "key": "contract_id_lapsed_unrenewed", "value": "", "type": "string" },
+    { "key": "contract_id_auto_renewal_failed", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{base_url}}/health", "host": ["{{base_url}}"], "path": ["health"] }
+      }
+    },
+    {
+      "name": "2. Run Pipeline (default contracts feed)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{}" },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/run",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "run"]
+        }
+      }
+    },
+    {
+      "name": "3. Upload Custom Contracts CSV",
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "contracts_file", "type": "file", "src": [], "description": "Contract feed CSV" }
+          ]
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/upload?use_llm_narration=false",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "upload"],
+          "query": [{ "key": "use_llm_narration", "value": "false" }]
+        },
+        "description": "Attach app/data/contracts_raw.csv (or your own with the same columns) via 'Select Files'."
+      }
+    },
+    {
+      "name": "4. List All Contracts",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const contracts = pm.response.json();",
+              "pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('34 contracts returned', () => pm.expect(contracts.length).to.eql(34));",
+              "const evergreen = contracts.find(c => c.contract_type === 'Evergreen');",
+              "const healthy = contracts.find(c => c.agent_decision === 'No Action - Contract Healthy');",
+              "const renewalDue = contracts.find(c => c.agent_decision === 'Start Renewal Workflow');",
+              "const lapsedUnrenewed = contracts.find(c => c.agent_decision === 'Request Decommission Approval');",
+              "const autoFailed = contracts.find(c => c.agent_decision === 'Escalate - Auto-Renewal Failure');",
+              "if (evergreen) pm.collectionVariables.set('contract_id_evergreen', evergreen.contract_id);",
+              "if (healthy) pm.collectionVariables.set('contract_id_healthy', healthy.contract_id);",
+              "if (renewalDue) pm.collectionVariables.set('contract_id_renewal_due', renewalDue.contract_id);",
+              "if (lapsedUnrenewed) pm.collectionVariables.set('contract_id_lapsed_unrenewed', lapsedUnrenewed.contract_id);",
+              "if (autoFailed) pm.collectionVariables.set('contract_id_auto_renewal_failed', autoFailed.contract_id);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{base_url}}/api/v1/contracts", "host": ["{{base_url}}"], "path": ["api", "v1", "contracts"] }
+      },
+      "description": "Run this once after step 2 -- its test script captures contract_ids for each lifecycle bucket into collection variables for the requests below."
+    },
+    {
+      "name": "5. List Contracts - filter by contract_status",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts?contract_status=Lapsed",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts"],
+          "query": [{ "key": "contract_status", "value": "Lapsed" }]
+        }
+      }
+    },
+    {
+      "name": "6. List Contracts - filter by agent_decision",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts?agent_decision=Start Renewal Workflow",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts"],
+          "query": [{ "key": "agent_decision", "value": "Start Renewal Workflow" }]
+        }
+      }
+    },
+    {
+      "name": "7. Get Contract by ID",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/{{contract_id_healthy}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "{{contract_id_healthy}}"]
+        }
+      }
+    },
+    {
+      "name": "8. Get Unknown Contract (404 demo)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/CONT-DOES-NOT-EXIST",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "CONT-DOES-NOT-EXIST"]
+        }
+      }
+    },
+    {
+      "name": "9. Renewal Action - Trigger Renewal",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"decision\": \"Trigger Renewal\",\n  \"initiated_by\": \"A. Grant\",\n  \"renewal_term_months\": 24,\n  \"note\": \"Customer confirmed verbally, sending CPQ quote.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/{{contract_id_renewal_due}}/renewal-action",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "{{contract_id_renewal_due}}", "renewal-action"]
+        }
+      },
+      "description": "Only valid when renewal_status is 'Renewal Not Started', 'Renewal Window Open', or 'Auto-Renewal Scheduled'."
+    },
+    {
+      "name": "10. Renewal Action on Evergreen (409 demo)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"decision\": \"Trigger Renewal\",\n  \"initiated_by\": \"Test\"\n}" },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/{{contract_id_evergreen}}/renewal-action",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "{{contract_id_evergreen}}", "renewal-action"]
+        }
+      },
+      "description": "Demonstrates the state guard: Evergreen contracts are never renewal-actionable."
+    },
+    {
+      "name": "11. Decommission Action - Approve",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"decision\": \"Approve\",\n  \"approver\": \"R. Patel (Finance)\",\n  \"note\": \"Customer confirmed non-renewal, no objection.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/{{contract_id_lapsed_unrenewed}}/decommission-action",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "{{contract_id_lapsed_unrenewed}}", "decommission-action"]
+        }
+      },
+      "description": "Only valid when contract_status is 'Lapsed' AND decommission_requested is 'Yes'."
+    },
+    {
+      "name": "12. Decommission Action on Auto-Renewal-Failure anomaly (409 demo)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"decision\": \"Approve\",\n  \"approver\": \"Test\"\n}" },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/{{contract_id_auto_renewal_failed}}/decommission-action",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "{{contract_id_auto_renewal_failed}}", "decommission-action"]
+        }
+      },
+      "description": "This anomaly has decommission_requested=No by design -- it needs investigation, not a decommission sign-off, so this is correctly refused."
+    },
+    {
+      "name": "13. Decommission Missing Approver Field (422 demo)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"decision\": \"Approve\"\n}" },
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/{{contract_id_lapsed_unrenewed}}/decommission-action",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "{{contract_id_lapsed_unrenewed}}", "decommission-action"]
+        }
+      }
+    },
+    {
+      "name": "14. Audit Trail",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/meta/audit",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "meta", "audit"]
+        }
+      }
+    },
+    {
+      "name": "15. KPI Summary",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/meta/summary",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "meta", "summary"]
+        }
+      }
+    },
+    {
+      "name": "16. Export CSV",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "text/plain" }],
+        "url": {
+          "raw": "{{base_url}}/api/v1/contracts/meta/export.csv",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "contracts", "meta", "export.csv"]
+        }
+      }
+    }
+  ]
+}
